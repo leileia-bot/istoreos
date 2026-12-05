@@ -1,26 +1,27 @@
 #!/bin/bash
 # SS01-FIX / 02：全量内核特性 + 全量 kmod 打开
+#
 # 做法：只往 .config 追加「上游自己声明的」开关（config/Config-kernel.in 里的
-# CONFIG_KERNEL_*，以及 build 系统的 CONFIG_ALL_KMODS），不碰任何源码文件，
-# 上游同步不会冲突。追加后立刻 make defconfig，让依赖关系正常收敛。
+# CONFIG_KERNEL_*），再把 tmp/.packageinfo 里本架构可编的 kmod 逐个写成 =m，
+# 最后 make defconfig 收敛。不碰任何源码文件，上游同步不会冲突。
+#
+# 为什么不用 CONFIG_ALL_KMODS：它是 build 系统给 buildbot 用的「默认值」开关
+# （config/Config-build.in:42 "Select all kernel module packages by default"），
+# 在 iStoreOS 25.12 这条线上实测 defconfig 后 =m 数量为 0，不生效。
+# 所以这里显式枚举——结果可核对，不依赖隐藏行为。
 set -uo pipefail
 
 CFG=.config
+INFO=tmp/.packageinfo
 [ -f "$CFG" ] || { echo "::error::找不到 .config，02 必须在「生成 seed 配置」之后运行"; exit 1; }
+[ -f "$INFO" ] || { echo "::error::找不到 $INFO，02 必须在「更新/安装 Feeds」之后运行"; exit 1; }
 
-BACKUP=".config.ss01-bak"
-cp -f "$CFG" "$BACKUP"
+cp -f "$CFG" ".config.ss01-bak"
 
-# ---- 要打开的开关 -----------------------------------------------------------
-# CONFIG_ALL_KMODS：build 系统的「Select all kernel module packages by default」
-#   → package/kernel/linux/modules/*.mk 里 DEFAULT:=m 全部生效 = 全量 kmod。
-# CONFIG_KERNEL_*：容器 / 沙箱 / eBPF 代理（daed、honk、docker）所需的**内建**特性。
-#   注意这里只写 =y 的内建项；VETH / NF_TABLES / IP_VS 这类是以 kmod 包形式
-#   提供的模块，交给上面那条 CONFIG_ALL_KMODS 编成 =m，不能在这写成 =y。
+# ---- 1. 内建内核特性（=y）---------------------------------------------------
+# 注意：VETH / NF_TABLES / IP_VS 这些是 kmod 包提供的模块，不能写成 =y，
+# 交给下面的 kmod 枚举编成 =m。
 cat >> "$CFG" <<'EOF'
-
-# ==== SS01-FIX: 全量 kmod ====
-CONFIG_ALL_KMODS=y
 
 # ==== SS01-FIX: 容器 / eBPF 代理所需内建内核特性 ====
 CONFIG_KERNEL_CGROUPS=y
@@ -56,43 +57,81 @@ CONFIG_KERNEL_KPROBE_EVENTS=y
 CONFIG_KERNEL_PERF_EVENTS=y
 EOF
 
-echo "== 追加完成，开始 make defconfig 收敛 =="
-if ! make defconfig >/tmp/ss01-defconfig.log 2>&1; then
-	tail -40 /tmp/ss01-defconfig.log
-	echo "::error::make defconfig 失败"
-	exit 1
+defconfig() {
+	if ! make defconfig >/tmp/ss01-defconfig.log 2>&1; then
+		tail -30 /tmp/ss01-defconfig.log
+		echo "::error::make defconfig 失败"
+		exit 1
+	fi
+}
+
+count_kmod() {
+	local m y
+	m=$(grep -cE '^CONFIG_PACKAGE_kmod-[A-Za-z0-9._+-]+=m$' "$CFG" || true)
+	y=$(grep -cE '^CONFIG_PACKAGE_kmod-[A-Za-z0-9._+-]+=y$' "$CFG" || true)
+	echo "${m} ${y}"
+}
+
+# 把 packageinfo 里所有 kmod 包名写成 .config 的 =m（已有的不动）
+append_kmods() {
+	python3 - "$INFO" "$CFG" <<'PY'
+import re, sys
+
+info, cfg = sys.argv[1], sys.argv[2]
+names = []
+for block in open(info, errors="ignore").read().split("\n\n"):
+    m = re.search(r"^Package: (kmod-[A-Za-z0-9._+-]+)$", block, re.M)
+    if m:
+        names.append(m.group(1))
+
+lines = open(cfg, errors="ignore").read().splitlines()
+have = set()
+for ln in lines:
+    m = re.match(r"^CONFIG_PACKAGE_(kmod-[A-Za-z0-9._+-]+)=", ln)
+    if m:
+        have.add(m.group(1))
+
+todo = sorted(set(names) - have)
+with open(cfg, "a") as f:
+    f.write("\n# ==== SS01-FIX: 全量 kmod (=m) ====\n")
+    for n in todo:
+        f.write(f"CONFIG_PACKAGE_{n}=m\n")
+print(f"packageinfo 可编 kmod {len(names)} 个，本次写入 {len(todo)} 个")
+PY
+}
+
+echo "== pass 1：追加内建特性 + 全量 kmod，然后 defconfig =="
+append_kmods
+defconfig
+read -r M Y < <(count_kmod)
+echo "== pass 1 结果：=m ${M} 个 / =y ${Y} 个 =="
+
+# 有些 kmod 依赖其它 =m 包才成立，一轮不够；补第二轮（只补缺的，不重复已丢弃的）
+if [ "$M" -lt 300 ]; then
+	echo "== pass 2：补齐被首轮丢弃的 kmod =="
+	append_kmods
+	defconfig
+	read -r M Y < <(count_kmod)
+	echo "== pass 2 结果：=m ${M} 个 / =y ${Y} 个 =="
 fi
 
-# ---- 收敛结果核对：内建特性被静默丢掉是最容易发生的事 ------------------------
+# ---- 3. 内建特性落地核对（被 defconfig 静默丢掉是最常见的事）-----------------
 HARD="CONFIG_KERNEL_CGROUPS CONFIG_KERNEL_NAMESPACES CONFIG_KERNEL_USER_NS \
 CONFIG_KERNEL_PID_NS CONFIG_KERNEL_NET_NS CONFIG_KERNEL_SECCOMP_FILTER \
 CONFIG_KERNEL_CGROUP_PIDS CONFIG_KERNEL_CGROUP_DEVICE CONFIG_KERNEL_MEMCG"
-
-echo "== defconfig 后内核开关落地情况 =="
 FAIL=0
+echo "== 内建特性落地情况 =="
 for s in $HARD; do
 	if grep -qx "${s}=y" "$CFG"; then
 		printf '  ok    %s=y\n' "$s"
 	else
-		printf '  MISS  %s（被 defconfig 丢弃）\n' "$s"
+		printf '  MISS  %s\n' "$s"
 		FAIL=$((FAIL+1))
 	fi
 done
 
-if ! grep -qx 'CONFIG_ALL_KMODS=y' "$CFG"; then
-	printf '  MISS  CONFIG_ALL_KMODS=y（全量 kmod 没打开）\n'
-	FAIL=$((FAIL+1))
-else
-	printf '  ok    CONFIG_ALL_KMODS=y\n'
-fi
-
-KMOD_M=$(grep -cE '^CONFIG_PACKAGE_kmod-[A-Za-z0-9._+-]+=m$' "$CFG" || true)
-KMOD_Y=$(grep -cE '^CONFIG_PACKAGE_kmod-[A-Za-z0-9._+-]+=y$' "$CFG" || true)
-echo "== 全量 kmod 选中统计：=m ${KMOD_M} 个，=y ${KMOD_Y} 个 =="
-
 if [ "$FAIL" -ne 0 ]; then
-	echo "::error::内核特性有 $FAIL 项没落地，见上（.config 备份在 $BACKUP）"
+	echo "::error::内核特性有 $FAIL 项没落地（备份：.config.ss01-bak）"
 	exit 1
 fi
-
-echo "全量内核特性 + 全量 kmod 已就位"
+echo "全量内核特性 + 全量 kmod 已写入（=m ${M} / =y ${Y}）"
