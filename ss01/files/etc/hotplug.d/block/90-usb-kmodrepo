@@ -1,0 +1,9 @@
+#!/bin/sh
+# SS01-FIX: U 盘插拔时重新登记/撤销本地 kmod 源
+# 说明：block 热插拔事件会在分区挂载后触发，这里延迟几秒等 mount 完成。
+[ -x /usr/libexec/kmodrepo-scan.sh ] || exit 0
+case "$ACTION" in
+	add|remove)
+		( sleep 5; /usr/libexec/kmodrepo-scan.sh ) >/dev/null 2>&1 &
+		;;
+esac

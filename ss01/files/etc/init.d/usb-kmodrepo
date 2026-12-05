@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# SS01-FIX: 开机兜底扫描一次 U 盘 kmod 离线仓（插着盘开机 / 盘比 netifd 早就绪的情况）
+START=96
+
+boot() {
+	( sleep 8; /usr/libexec/kmodrepo-scan.sh ) &
+}
+
+start() {
+	boot
+}

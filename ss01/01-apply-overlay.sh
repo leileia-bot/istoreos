@@ -38,7 +38,7 @@ check_script() {
 
 check_script files/sbin/firstboot "/bin/sh"
 check_script files/etc/init.d/wifi-default "/etc/rc.common"
-check_script files/etc/uci-defaults/99_wifi_default "/bin/sh"
+check_script files/etc/uci-defaults/99_ss01_defaults "/bin/sh"
 
 # 关键内容粘性检查：防止以后有人把修复逻辑删掉却没人发现
 grep -q '/overlay/.reset' files/sbin/firstboot || bad "firstboot 里没有 /overlay/.reset 逻辑"

@@ -47,8 +47,8 @@ else
 	else
 		bad "镜像内没有 wifi-default（无线仍会默认关闭）"
 	fi
-	if unsquashfs -cat "$SQ" etc/uci-defaults/99_wifi_default >/dev/null 2>&1; then
-		ok "镜像内 /etc/uci-defaults/99_wifi_default 存在（首启会启用服务）"
+	if unsquashfs -cat "$SQ" etc/uci-defaults/99_ss01_defaults >/dev/null 2>&1; then
+		ok "镜像内 /etc/uci-defaults/99_ss01_defaults 存在（首启会启用服务）"
 	else
 		bad "镜像内没有 99_wifi_default"
 	fi

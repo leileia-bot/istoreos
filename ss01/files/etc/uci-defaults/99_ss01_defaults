@@ -1,0 +1,10 @@
+#!/bin/sh
+# SS01-FIX: 首次开机启用两个自有服务
+#   wifi-default  —— 射频就绪后补默认 SSID/密码并打开无线
+#   usb-kmodrepo  —— 开机扫一次 U 盘上的 kmods/ 离线仓
+# 说明：rcS 的 /etc/rc.d/S* 列表在本脚本之前就展开了，新建的链接这一轮不会跑，
+# 所以 wifi-default 显式 start 一次（内部后台等射频，不卡启动）。
+/etc/init.d/wifi-default enable
+/etc/init.d/usb-kmodrepo enable
+/etc/init.d/wifi-default start
+exit 0
