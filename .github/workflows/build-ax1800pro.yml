@@ -31,7 +31,7 @@ jobs:
           fetch-depth: 1
 
       # ==== SS01-FIX BEGIN: overlay 自检（仓库 files/ 会由 buildroot 覆盖进镜像）====
-      - name: SS01 overlay 自检 (恢复出厂 + 无线默认开启)
+      - name: SS01 overlay 自检（哈希/权限/语法）
         run: bash ss01/01-apply-overlay.sh
       # ==== SS01-FIX END ====
 
@@ -588,7 +588,7 @@ jobs:
           echo "Nikki 依赖校验通过：kmod-inet-diag / kmod-nft-socket / kmod-nft-tproxy / yq 均已入固件"
 
       # ==== SS01-FIX BEGIN: 全量 kmod 离线包 + overlay 落地反查 ====
-      - name: SS01 回收全量 kmod 并反查镜像
+      - name: SS01 回收全量 kmod + 加固校验（镜像逐字节反查）
         run: bash ss01/04-collect-kmods.sh
       # ==== SS01-FIX END ====
 

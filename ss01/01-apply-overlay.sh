@@ -26,6 +26,26 @@ cp -a "$SRC"/. files/
 ok "已复制 $SRC → files/（buildroot 的 TOPDIR/files 覆盖目录）"
 
 
+# 铺装完整性：复制是 cp -a，理论上不会丢；但丢了就等于修复凭空消失，必须逐个对哈希
+MAP=$(mktemp)
+( cd "$SRC" && find . -type f | sed 's|^\./||' | sort ) > "$MAP"
+NFILE=$(wc -l < "$MAP")
+[ "$NFILE" -ge 6 ] || bad "overlay 源码只有 $NFILE 个文件（预期 6 个：firstboot/wifi-default/99_ss01_defaults/kmodrepo-scan/usb-kmodrepo/90-usb-kmodrepo）"
+
+while IFS= read -r f; do
+	[ -n "$f" ] || continue
+	[ -f "files/$f" ] || { bad "files/$f 不存在（复制丢失）"; continue; }
+	s1=$(sha256sum "$SRC/$f" | cut -d' ' -f1)
+	s2=$(sha256sum "files/$f" | cut -d' ' -f1)
+	[ "$s1" = "$s2" ] || bad "files/$f 与源码哈希不一致"
+	m1=$(stat -c %a "$SRC/$f")
+	m2=$(stat -c %a "files/$f")
+	[ "$m1" = "$m2" ] || bad "files/$f 权限 $m2 ≠ 源码 $m1"
+	grep -q $'\r' "files/$f" && bad "files/$f 含 CRLF（路由器上 sh 会报错）"
+done < "$MAP"
+rm -f "$MAP"
+ok "铺装完整性：$NFILE 个文件哈希/权限一致、无 CRLF"
+
 check_script() {
 	local f="$1" need_shebang="$2"
 	[ -f "$f" ] || { bad "$f 不存在"; return; }
@@ -38,11 +58,15 @@ check_script() {
 
 check_script files/sbin/firstboot "/bin/sh"
 check_script files/etc/init.d/wifi-default "/etc/rc.common"
+check_script files/etc/init.d/usb-kmodrepo "/etc/rc.common"
 check_script files/etc/uci-defaults/99_ss01_defaults "/bin/sh"
+check_script files/usr/libexec/kmodrepo-scan.sh "/bin/sh"
+check_script files/etc/hotplug.d/block/90-usb-kmodrepo "/bin/sh"
 
 # 关键内容粘性检查：防止以后有人把修复逻辑删掉却没人发现
 grep -q '/overlay/.reset' files/sbin/firstboot || bad "firstboot 里没有 /overlay/.reset 逻辑"
-grep -q "ssid=\|WIFI_SSID_PREFIX" files/etc/init.d/wifi-default || bad "wifi-default 里没有 SSID 默认值逻辑"
+grep -q "WIFI_SSID_PREFIX" files/etc/init.d/wifi-default || bad "wifi-default 里没有 SSID 默认值逻辑"
+grep -q "50-usb-kmods.list" files/usr/libexec/kmodrepo-scan.sh || bad "kmodrepo-scan.sh 里没有 repositories.d 列表逻辑"
 
 # 确认 buildroot 真的会拷 files/（上游机制，不是我们假设）
 if [ -f package/Makefile ] && grep -q 'TOPDIR)/files' package/Makefile; then
@@ -59,4 +83,4 @@ if [ "$FAIL" -ne 0 ]; then
 	echo "::error::SS01 overlay 自检失败（$FAIL 项）"
 	exit 1
 fi
-say "overlay 自检通过：3 个脚本就位，将覆盖镜像内 /sbin/firstboot 并新增无线默认值"
+say "overlay 自检通过：$NFILE 个脚本就位（哈希一致），将覆盖 /sbin/firstboot 并新增无线/ U 盘源钩子"
