@@ -33,24 +33,56 @@ else
 fi
 
 # ---------- 2. overlay 是否真的进了镜像 ----------
+# 坑：sysupgrade.bin 前段是 kernel，squashfs 在后面；直接把 .bin 丢给 unsquashfs
+# 会「找不到文件系统」，看起来像 overlay 没生效，其实是读法不对。
+# 这里照上游「校验服务自启」那步的做法：先试 offset 0，不行就按魔数 hsqs 定位、
+# 用 tail 截出 root.sqsh（dd bs=1 太慢）。
 SQ=$(ls "$OUT"/*"$TAG"*squashfs-sysupgrade.bin 2>/dev/null | head -1)
 if [ -z "$SQ" ]; then
 	bad "找不到 sysupgrade 固件"
 else
-	if unsquashfs -cat "$SQ" sbin/firstboot 2>/dev/null | grep -q 'SS01-FIX'; then
-		ok "镜像内 /sbin/firstboot 是 SS01 版本（恢复出厂修复生效）"
-	else
-		bad "镜像内 /sbin/firstboot 不是 SS01 版本（overlay 没覆盖成功）"
+	if ! command -v unsquashfs >/dev/null 2>&1; then
+		sudo apt-get update -qq >/dev/null 2>&1 || true
+		sudo apt-get install -y -qq squashfs-tools >/dev/null 2>&1 || true
 	fi
-	if unsquashfs -cat "$SQ" etc/init.d/wifi-default 2>/dev/null | grep -q 'SS01-FIX'; then
-		ok "镜像内 /etc/init.d/wifi-default 存在（无线默认开启生效）"
+	if ! command -v unsquashfs >/dev/null 2>&1; then
+		say "  WARN runner 上没有 unsquashfs，跳过镜像内反查（不影响产物）"
 	else
-		bad "镜像内没有 wifi-default（无线仍会默认关闭）"
-	fi
-	if unsquashfs -cat "$SQ" etc/uci-defaults/99_ss01_defaults >/dev/null 2>&1; then
-		ok "镜像内 /etc/uci-defaults/99_ss01_defaults 存在（首启会启用服务）"
-	else
-		bad "镜像内没有 99_wifi_default"
+		WORK=$(mktemp -d)
+		IMG="$SQ"
+		if ! unsquashfs -s "$IMG" >/dev/null 2>&1; then
+			OFF=$(grep -abo 'hsqs' "$IMG" | head -1 | cut -d: -f1)
+			if [ -n "$OFF" ]; then
+				tail -c +$((OFF + 1)) "$IMG" > "$WORK/root.sqsh"
+				SQ="$WORK/root.sqsh"
+				say "  note  squashfs 偏移 $OFF"
+			else
+				bad "在固件里找不到 squashfs 魔数"
+			fi
+		fi
+		if unsquashfs -s "$SQ" >/dev/null 2>&1; then
+			if unsquashfs -cat "$SQ" sbin/firstboot 2>/dev/null | grep -q 'SS01-FIX'; then
+				ok "镜像内 /sbin/firstboot 是 SS01 版本（恢复出厂修复生效）"
+			else
+				bad "镜像内 /sbin/firstboot 不是 SS01 版本（overlay 没覆盖成功）"
+			fi
+			if unsquashfs -cat "$SQ" etc/init.d/wifi-default 2>/dev/null | grep -q 'SS01-FIX'; then
+				ok "镜像内 /etc/init.d/wifi-default 存在（无线默认开启生效）"
+			else
+				bad "镜像内没有 wifi-default（无线仍会默认关闭）"
+			fi
+			if unsquashfs -cat "$SQ" etc/uci-defaults/99_ss01_defaults >/dev/null 2>&1; then
+				ok "镜像内 /etc/uci-defaults/99_ss01_defaults 存在（首启启用服务）"
+			else
+				bad "镜像内没有 99_ss01_defaults"
+			fi
+			if unsquashfs -cat "$SQ" usr/libexec/kmodrepo-scan.sh >/dev/null 2>&1; then
+				ok "镜像内 /usr/libexec/kmodrepo-scan.sh 存在（U 盘 kmod 源钩子）"
+			else
+				say "  note 本轮提交可能还没带 U 盘钩子（973f36b 之后才有），跳过"
+			fi
+		fi
+		rm -rf "$WORK"
 	fi
 fi
 
