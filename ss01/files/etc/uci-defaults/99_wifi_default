@@ -1,0 +1,7 @@
+#!/bin/sh
+# SS01-FIX: 首次开机启用并立即启动 wifi-default。
+# 说明：rcS 的 /etc/rc.d/S* 列表在本脚本之前就已展开，新建的 S95 链接这一轮
+# 不会自己跑，所以显式 start 一次（内部是后台等射频，不会卡启动）。
+/etc/init.d/wifi-default enable
+/etc/init.d/wifi-default start
+exit 0

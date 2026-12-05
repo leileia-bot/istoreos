@@ -1,0 +1,64 @@
+#!/bin/sh
+# SS01-FIX: 恢复出厂设置（LuCI「系统 → 备份/恢复 → 恢复出厂设置」走的就是这里）
+#
+# 背景：
+#   iStoreOS 在亚瑟 AX1800 Pro 上把 overlay 做成 「loop 设备 + ext4」，
+#   挂在 squashfs 之后的剩余空间里（见 /lib/functions/istoreos-boot.sh 的
+#   _get_overlay_partition_loop）。上游 /sbin/factoryreset 的做法是
+#   用 `df -k /` 反推 loop 偏移，再往偏移处写 "RESET" 标记。
+#   但运行时 / 已经是 overlayfs，`df -k /` 拿到的是 overlay 的容量（约 2G）
+#   而不是 squashfs 的大小（约 100M）——标记被写进 ext4 数据区，
+#   下次启动 mount_root 在正确偏移上读不到标记，重置静默失效，
+#   而且那几 KB 数据被覆盖。
+#
+# 修法（不碰上游任何文件）：在 overlay 里用同路径覆盖 firstboot。
+#   /overlay 挂好时，直接写 /overlay/.reset ——
+#   mount_root 的 prepare_primary_overlay() 下次启动会删掉 upper/work，
+#   完全不依赖偏移推算。overlay 没挂（recovery/initramfs）时回落到上游。
+#
+# 本文件位于仓库 files/sbin/firstboot，由 buildroot 的
+# `$(call prepare_rootfs,$(TARGET_DIR),$(TOPDIR)/files)` 覆盖进镜像。
+
+MARKER="SS01-FIX"
+
+REBOOT=n
+CONFIRM=n
+for a in "$@"; do
+	case "$a" in
+		-r) REBOOT=y ;;
+		-y) CONFIRM=y ;;
+	esac
+done
+
+if mountpoint -q /overlay; then
+	if [ "$CONFIRM" != "y" ]; then
+		printf 'This will erase all settings and remove any installed packages. Are you sure? [N/y]\n' >&2
+		read -r ans
+		case "$ans" in
+			y|Y) ;;
+			*) echo "aborted" >&2; exit 1 ;;
+		esac
+	fi
+
+	if ! touch /overlay/.reset; then
+		echo "error: cannot write /overlay/.reset" >&2
+		exit 1
+	fi
+	sync
+
+	# 顺手把外部 overlay（extroot）也标上，和上游行为保持一致
+	if [ -d /ext_overlay ] && mountpoint -q /ext_overlay; then
+		rm -f /ext_overlay/etc/.extroot-uuid
+		touch /ext_overlay/.reset
+		sync /ext_overlay 2>/dev/null || sync
+	fi
+
+	logger -t firstboot "$MARKER: overlay marked for reset (/overlay/.reset)"
+	echo "Settings will be erased on next boot." >&2
+
+	[ "$REBOOT" = "y" ] && reboot
+	exit 0
+fi
+
+# 没有运行中的 overlay：交回上游实现
+exec /sbin/factoryreset "$@"
