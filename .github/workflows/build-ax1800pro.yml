@@ -403,6 +403,19 @@ jobs:
           fi
           echo "机型已正确选中: jdcloud_re-ss-01"
 
+      # ==== SS01-FIX BEGIN: BTF 依赖（pahole）====
+      # kernel Kconfig 的 DEBUG_INFO_BTF depends on PAHOLE_VERSION，宿主没 pahole 就静默关掉，
+      # 顶层 CONFIG_KERNEL_DEBUG_INFO_BTF=y 照样成立 —— 这个坑只在产物里才看得出来。
+      - name: SS01 宿主 pahole（BTF 生成依赖）
+        run: |
+          set -euo pipefail
+          if ! command -v pahole >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq dwarves
+          fi
+          pahole --version
+      # ==== SS01-FIX END ====
+
       # ==== SS01-FIX BEGIN: 全量内核特性 + 全量 kmod ====
       - name: SS01 全量内核特性 + 全量 kmod
         run: |

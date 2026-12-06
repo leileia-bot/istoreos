@@ -133,6 +133,10 @@ if [ -n "$SQ" ]; then
 			bad "unsquashfs 抽取失败：$(tail -2 /tmp/ss01-extract.log | tr '\n' ' ')"
 		fi
 
+		# 镜像内模块树 sanity（和实装 kmod 同量级，防止整棵模块树丢失）
+		KO=$(unsquashfs -lls "$IMG" 2>/dev/null | grep -c '/lib/modules/.*\.ko$' || true)
+		[ "${KO:-0}" -ge 150 ] && ok "镜像内模块树 $KO 个 .ko" || bad "镜像内只有 ${KO:-0} 个 .ko，模块树异常"
+
 		# 镜像内内核版本 vs 离线包版本：装错版本直接 insmod 失败
 		IMGVER=$(unsquashfs -lls "$IMG" 2>/dev/null | sed -n 's|.*/lib/modules/\([0-9][^/ ]*\)/.*|\1|p' | head -1)
 		if [ -n "$IMGVER" ] && [ -n "${KVERBASE:-}" ]; then
@@ -189,22 +193,34 @@ else
 	for s in CONFIG_CGROUPS CONFIG_CGROUP_PIDS CONFIG_CGROUP_DEVICE CONFIG_CGROUP_BPF \
 		CONFIG_CGROUP_SCHED CONFIG_FAIR_GROUP_SCHED CONFIG_MEMCG CONFIG_NAMESPACES \
 		CONFIG_USER_NS CONFIG_PID_NS CONFIG_NET_NS CONFIG_SECCOMP CONFIG_SECCOMP_FILTER \
-		CONFIG_KPROBES CONFIG_BPF_SYSCALL CONFIG_DEBUG_INFO_BTF CONFIG_PERF_EVENTS; do
+		CONFIG_KPROBES CONFIG_BPF_SYSCALL CONFIG_PERF_EVENTS; do
 		grep -qx "${s}=y" "$KCFG" || {
 			bad "编译用内核配置缺 $s=y"
 			KFAIL=$((KFAIL + 1))
 		}
 	done
+	# BTF 单独判：它在 kernel Kconfig 里 depends on PAHOLE_VERSION，宿主没有 pahole
+	# 就会被静默关掉（顶层 KERNEL_DEBUG_INFO_BTF=y 照样成立，所以极易漏）
+	if grep -qx 'CONFIG_DEBUG_INFO_BTF=y' "$KCFG"; then
+		ok "BTF 已生成（eBPF CO-RE / 容器场景可用）"
+	else
+		bad "编译用内核配置没有 CONFIG_DEBUG_INFO_BTF=y（宿主缺 pahole，见 02 的前置检查）"
+	fi
 	[ "$KFAIL" -eq 0 ] && ok "17 项容器/eBPF 内核特性全部在编译配置里生效"
 fi
 
 # ---------- 5. manifest ----------
 say "-- 5) manifest 包列表"
+# 注意：manifest 反映「镜像里实际安装的包」，而 =m 编出来的 1116 个 kmod 是
+# 离线包里的存货、默认不装进固件。两者不是一回事，阈值不能混用。
 if [ -n "$MAP" ]; then
 	MK=$(grep -c '^kmod-' "$MAP" || true)
-	[ "$MK" -ge 1000 ] || bad "manifest 里 kmod 只有 $MK 个"
-	ok "manifest kmod $MK 个，总包 $(wc -l <"$MAP") 个"
-	grep -q '^kmod-nft-tproxy ' "$MAP" || bad "manifest 缺 kmod-nft-tproxy"
+	TOT=$(wc -l <"$MAP")
+	[ "$MK" -ge 50 ] || bad "manifest 里 kmod 只有 $MK 个（镜像内装得太少，疑似 kmod 被整体丢弃）"
+	[ "$TOT" -ge 300 ] || bad "manifest 总包只有 $TOT 个，镜像不完整"
+	ok "manifest：总包 $TOT 个，其中 kmod $MK 个（镜像内实装）"
+	grep -q '^base-files ' "$MAP" || bad "manifest 缺 base-files"
+	grep -q '^kernel ' "$MAP" || bad "manifest 缺 kernel"
 else
 	warn "没有 manifest，跳过"
 fi
