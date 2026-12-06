@@ -934,3 +934,24 @@ jobs:
           body_path: release-body.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # ==== SS01-FIX BEGIN: 全量 kmod 离线包挂到 Release ====
+      # 上游「发布 Release」只挂 *.bin / *.manifest，kmod-full.zip 只在 Actions 产物里，
+      # 99 天后会被清掉。这里用 gh 补挂，文件名带机型便于识别。
+      # continue-on-error：Release 已发布，上传失败不该把整轮判成失败。
+      - name: SS01 挂全量 kmod 离线包到 Release
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ts.outputs.tag }}"
+          SRC=bin/targets/qualcommax/ipq60xx/kmod-full.zip
+          DST="kmod-full-${DEVICE_PROFILE}.zip"
+          test -s "$SRC" || { echo "::error::没有 $SRC"; exit 1; }
+          cp -f "$SRC" "$DST"
+          gh release upload "$TAG" "$DST" --clobber
+          echo "—— Release $TAG 现有资产："
+          gh release view "$TAG" --json assets -q '.assets[].name'
+      # ==== SS01-FIX END ====
