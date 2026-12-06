@@ -41,11 +41,19 @@ say "== SS01 产物校验（强校验：等值口径）=="
 
 # ---------- 0. 从 .config 推出本次构建的期望集合 ----------
 say "-- 0) 期望值（由 .config 推导）"
+# 已知「在 .config 里能选中、但本内核上不可能产出 apk」的包：按名字精确剔除，
+# 不是放宽阈值。当前只有 openvswitch 的 intree 变体——它的 Makefile 写死
+# ovs_kmod_intree_kernel_patchver_max:=5.5，6.12 上整段 package 定义直接不成立。
+KNOWN_UNBUILDABLE="kmod-openvswitch-intree kmod-openvswitch-gre-intree \
+kmod-openvswitch-vxlan-intree kmod-openvswitch-geneve-intree \
+kmod-openvswitch-stt-intree kmod-openvswitch-lisp-intree"
+
 SETS=$(mktemp)
-python3 - "$CFG" "$OUT/packages" "$SETS" <<'PY'
+python3 - "$CFG" "$OUT/packages" "$SETS" "$KNOWN_UNBUILDABLE" <<'PY'
 import os, re, sys
 
 cfg, pkgdir, out = sys.argv[1], sys.argv[2], sys.argv[3]
+known = set(sys.argv[4].split()) if len(sys.argv) > 4 else set()
 y_installed, m_built, all_selected = set(), set(), set()
 for ln in open(cfg, errors="ignore"):
     m = re.match(r"^CONFIG_PACKAGE_(kmod-[A-Za-z0-9._+-]+)=(y|m)\s*$", ln)
@@ -73,19 +81,28 @@ for f in sorted(os.listdir(pkgdir)):
     elif base.startswith("kmod-"):
         bad_names.append(f)
 
+# 期望集合 = 选中的 - 已知不可编；并检查这些「已知不可编」确实还在选中集合里，
+# 哪天上游把它们编出来了，这里的白名单就必须同步删掉，否则会漏检。
+stale = known - all_selected
+expect = all_selected - known
+
 with open(out, "w") as fh:
+    fh.write("STALE_KNOWN='%s'\n" % ",".join(sorted(stale)))
+    fh.write("KNOWN_SKIPPED=%d\n" % len(known & all_selected))
     fh.write("Y_INSTALLED=%d\n" % len(y_installed))
     fh.write("M_BUILT=%d\n" % len(m_built))
-    fh.write("EXPECT_APK=%d\n" % len(all_selected))
+    fh.write("EXPECT_APK=%d\n" % len(expect))
     fh.write("APK_FOUND=%d\n" % len(apk_names))
     fh.write("Y_MISSING='%s'\n" % ",".join(sorted(y_installed - apk_names)[:15]))
-    fh.write("M_MISSING='%s'\n" % ",".join(sorted(all_selected - apk_names)[:15]))
-    fh.write("APK_EXTRA='%s'\n" % ",".join(sorted(apk_names - all_selected)[:15]))
+    fh.write("M_MISSING='%s'\n" % ",".join(sorted(expect - apk_names)[:15]))
+    fh.write("APK_EXTRA='%s'\n" % ",".join(sorted(apk_names - expect)[:15]))
     fh.write("APK_UNPARSED=%d\n" % len(bad_names))
 PY
 # shellcheck disable=SC1090
 . "$SETS"
 
+[ -z "${STALE_KNOWN:-}" ] || bad "白名单里的包已不在 .config 里（上游变了，需同步删白名单）：$STALE_KNOWN"
+say "  ok   已知不可编 $KNOWN_SKIPPED 个（openvswitch intree 仅内核 3.10–5.5）"
 say "  note  .config：kmod =y $Y_INSTALLED 个（装进固件）/ =m $M_BUILT 个（只进离线包）"
 say "  note  期望 apk 总数 $EXPECT_APK，包目录实际 $APK_FOUND"
 
@@ -116,7 +133,8 @@ unzip -l "$ZIP" packages/packages.adb >/dev/null 2>&1 && ok "packages.adb 索引
 	|| bad "离线包缺 packages/packages.adb（apk 不认本地目录）"
 
 # 版本：全部必须同内核版本前缀（等值判定，不是抽样）
-KVERBASE=$(ls "$PKGDIR"/kmod-*.apk | head -1 | sed -E 's/^.*-([0-9]+\.[0-9]+\.[0-9]+)(\..*|-r[0-9]+)\.apk$/\1/')
+FIRST_APK=$(ls "$PKGDIR"/kmod-*.apk | sed -n 1p)
+KVERBASE=$(printf '%s\n' "$FIRST_APK" | sed -E 's/^.*-([0-9]+\.[0-9]+\.[0-9]+)(\..*|-r[0-9]+)\.apk$/\1/')
 BADVER=$(ls "$PKGDIR"/kmod-*.apk | grep -cvE -- "-${KVERBASE}(\.|-r[0-9])" || true)
 [ "$BADVER" -eq 0 ] && ok "全部 kmod apk 内核版本前缀 = $KVERBASE" \
 	|| bad "$BADVER 个 kmod apk 不是 $KVERBASE 前缀"
@@ -145,7 +163,8 @@ if [ -n "$SQ" ]; then
 	WORK=$(mktemp -d)
 	IMG="$SQ"
 	if ! unsquashfs -s "$IMG" >/dev/null 2>&1; then
-		OFF=$(grep -abo 'hsqs' "$IMG" | head -1 | cut -d: -f1)
+		# head 会让 grep 收到 SIGPIPE，pipefail 下 $() 可能拿到空值 —— 用 sed 读完整流
+		OFF=$(grep -abo 'hsqs' "$IMG" | sed -n 1p | cut -d: -f1)
 		if [ -n "$OFF" ]; then
 			tail -c +$((OFF + 1)) "$IMG" >"$WORK/root.sqsh"
 			IMG="$WORK/root.sqsh"
