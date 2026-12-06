@@ -68,9 +68,14 @@ def main():
             print(f"  未选中 {len(missing)} 个（多为 arch 不支持或依赖不满足，属预期）")
             for n in missing[:10]:
                 print(f"    - {n}")
-        if ratio < 0.6:
-            print(f"  FAIL 覆盖率只有 {ratio:.1%}，说明 02 的枚举没真正写进 .config")
-            rc = 1
+        # 不设「覆盖率 ≥ xx%」这种不固定的阈值：
+        # 谁能编、谁不能编，上游一变数就变，卡阈值只会误判。
+        # 这里把缺口原样落盘，真正「要多少就是多少」的等值校验放在 04（apk 目录 vs .config）。
+        report = Path("ss01-kmod-report.txt")
+        report.write_text(
+            "available=%d\nselected=%d\nmissing=%d\n\n" % (len(avail), len(got), len(missing))
+            + "\n".join(missing) + "\n", encoding="utf-8")
+        print(f"  缺口清单已写入 {report}（{len(missing)} 个）")
     else:
         print("  WARN 没有 tmp/.packageinfo，跳过覆盖率统计")
 

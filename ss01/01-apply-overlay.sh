@@ -30,7 +30,19 @@ ok "已复制 $SRC → files/（buildroot 的 TOPDIR/files 覆盖目录）"
 MAP=$(mktemp)
 ( cd "$SRC" && find . -type f | sed 's|^\./||' | sort ) > "$MAP"
 NFILE=$(wc -l < "$MAP")
-[ "$NFILE" -ge 6 ] || bad "overlay 源码只有 $NFILE 个文件（预期 6 个：firstboot/wifi-default/99_ss01_defaults/kmodrepo-scan/usb-kmodrepo/90-usb-kmodrepo）"
+EXPECT=$(printf '%s\n' \
+	etc/hotplug.d/block/90-usb-kmodrepo \
+	etc/init.d/usb-kmodrepo \
+	etc/init.d/wifi-default \
+	etc/uci-defaults/99_ss01_defaults \
+	sbin/firstboot \
+	usr/libexec/kmodrepo-scan.sh | sort)
+if [ "$(cat "$MAP")" = "$EXPECT" ]; then
+	ok "overlay 源文件清单 = 固定 $NFILE 个路径（多/少/改名都失败）"
+else
+	bad "overlay 源文件清单不符（期望固定 6 个路径）"
+	diff <(printf '%s\n' "$EXPECT") "$MAP" | head -10
+fi
 
 while IFS= read -r f; do
 	[ -n "$f" ] || continue
