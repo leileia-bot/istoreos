@@ -542,6 +542,14 @@ jobs:
           find dl -size -1024c -type f -exec ls -l {} \; -exec rm -f {} \;
           make download -j8 || true
 
+      # ==== SS01-FIX BEGIN: 编译前预检（能提前判死的全部提前）====
+      # 04 的产物校验必须等固件出来；凡是「不用产物就能判定」的都挪到这里：
+      # kmod 期望集合自洽、宿主工具齐备、内核配置生成后 18 符号 + BTF 到位。
+      # 目的：配错时 10 分钟内失败，而不是烧 2h40m 编译。
+      - name: SS01 编译前预检（期望集合 / 工具 / 内核 BTF）
+        run: bash ss01/05-preflight.sh
+      # ==== SS01-FIX END ====
+
       - name: 编译固件 (Build firmware)
         run: |
           set -o pipefail

@@ -41,63 +41,8 @@ say "== SS01 产物校验（强校验：等值口径）=="
 
 # ---------- 0. 从 .config 推出本次构建的期望集合 ----------
 say "-- 0) 期望值（由 .config 推导）"
-# 已知「在 .config 里能选中、但本内核上不可能产出 apk」的包：按名字精确剔除，
-# 不是放宽阈值。当前只有 openvswitch 的 intree 变体——它的 Makefile 写死
-# ovs_kmod_intree_kernel_patchver_max:=5.5，6.12 上整段 package 定义直接不成立。
-KNOWN_UNBUILDABLE="kmod-openvswitch-intree kmod-openvswitch-gre-intree \
-kmod-openvswitch-vxlan-intree kmod-openvswitch-geneve-intree \
-kmod-openvswitch-stt-intree kmod-openvswitch-lisp-intree"
-
 SETS=$(mktemp)
-python3 - "$CFG" "$OUT/packages" "$SETS" "$KNOWN_UNBUILDABLE" <<'PY'
-import os, re, sys
-
-cfg, pkgdir, out = sys.argv[1], sys.argv[2], sys.argv[3]
-known = set(sys.argv[4].split()) if len(sys.argv) > 4 else set()
-y_installed, m_built, all_selected = set(), set(), set()
-for ln in open(cfg, errors="ignore"):
-    m = re.match(r"^CONFIG_PACKAGE_(kmod-[A-Za-z0-9._+-]+)=(y|m)\s*$", ln)
-    if m:
-        all_selected.add(m.group(1))
-        (y_installed if m.group(2) == "y" else m_built).add(m.group(1))
-
-# 包目录里的实际 apk：拿 .config 里的包名去前缀匹配（包名本身带 '-'，
-# 版本段一定是数字开头，所以用「名字-数字…」这两个条件一起反解，不靠猜）
-apk_names = set()
-bad_names = []
-names = all_selected
-by_len = sorted(names, key=len, reverse=True)
-for f in sorted(os.listdir(pkgdir)):
-    if not f.endswith(".apk"):
-        continue
-    base = f[:-4]
-    hit = None
-    for n in by_len:
-        if base.startswith(n + "-") and re.match(r"^[0-9]", base[len(n) + 1:]):
-            hit = n
-            break
-    if hit:
-        apk_names.add(hit)
-    elif base.startswith("kmod-"):
-        bad_names.append(f)
-
-# 期望集合 = 选中的 - 已知不可编；并检查这些「已知不可编」确实还在选中集合里，
-# 哪天上游把它们编出来了，这里的白名单就必须同步删掉，否则会漏检。
-stale = known - all_selected
-expect = all_selected - known
-
-with open(out, "w") as fh:
-    fh.write("STALE_KNOWN='%s'\n" % ",".join(sorted(stale)))
-    fh.write("KNOWN_SKIPPED=%d\n" % len(known & all_selected))
-    fh.write("Y_INSTALLED=%d\n" % len(y_installed))
-    fh.write("M_BUILT=%d\n" % len(m_built))
-    fh.write("EXPECT_APK=%d\n" % len(expect))
-    fh.write("APK_FOUND=%d\n" % len(apk_names))
-    fh.write("Y_MISSING='%s'\n" % ",".join(sorted(y_installed - apk_names)[:15]))
-    fh.write("M_MISSING='%s'\n" % ",".join(sorted(expect - apk_names)[:15]))
-    fh.write("APK_EXTRA='%s'\n" % ",".join(sorted(apk_names - expect)[:15]))
-    fh.write("APK_UNPARSED=%d\n" % len(bad_names))
-PY
+python3 ss01/expect-kmods.py "$CFG" "$OUT/packages" "$SETS"
 # shellcheck disable=SC1090
 . "$SETS"
 
